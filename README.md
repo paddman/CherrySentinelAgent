@@ -14,14 +14,20 @@ Default posture: **IDS / detect-only** (optional IPS auto-block).
 
 ## Download installers (GitHub Releases)
 
-**Latest packages (local `artifacts/setup`):** **v1.0.14** · [All GitHub releases](https://github.com/paddman/CherrySentinelAgent/releases)
+**Use the GitHub Releases page as the source of truth for downloadable builds.** Package versions can differ by component, so do not assume the Full Setup, Agent, Central and Linux Agent share one version number.
 
-| File | Platform | Description | Size |
-|------|----------|-------------|------|
-| **CherrySentinel-Setup-1.0.14.exe** | Windows | Full stack: Central + Agent + Dashboard (CPU/MEM/DISK/IO fleet UI, no Deadline) | ~133 MB |
-| **CherrySentinel-Agent-Setup-1.0.16.exe** | Windows | Agent only + tray — host CPU, MEM, disk %, disk I/O | ~58 MB |
-| **CherrySentinel-Central-Setup-1.0.6.exe** | Windows | Central server only | ~36 MB |
-| **CherrySentinel-Linux-Agent-1.0.14-linux-x64.tar.gz** | Linux x64 | Metrics + logs + auth + remediation | ~31 MB |
+[**Download available releases and verify their attached assets**](https://github.com/paddman/CherrySentinelAgent/releases)
+
+Build outputs under `artifacts/setup` are local artifacts and are not automatically published to GitHub. A file appearing in that directory does not mean it is available to users as a release asset.
+
+| Package | Platform | Install role |
+|---------|----------|--------------|
+| Full Setup | Windows | Central + Agent + Dashboard |
+| Agent Setup | Windows | Endpoint agent + tray |
+| Central Setup | Windows | Central API service |
+| Linux Agent | Linux x64 | Endpoint agent + systemd service |
+
+Before deployment, compare the downloaded asset names and versions against the release notes for that exact release.
 
 ```mermaid
 %%{init: {'theme':'base', 'themeVariables': { 'primaryColor':'#0F68FF','primaryTextColor':'#fff','primaryBorderColor':'#071C3D','lineColor':'#0F68FF','secondaryColor':'#E8F0FE','tertiaryColor':'#F7F9FD'}}}%%
@@ -56,12 +62,12 @@ flowchart TB
 | **One Windows server (lab/POC)** | Full Setup as Admin → **Full stack** → Dashboard `https://localhost:7443` |
 | **Extra Windows PC** | Agent Setup → Central **IP** + port **7443** (not `localhost`) |
 | **Linux host** | See bash block below |
-| **Silent Windows agent** | `CherrySentinel-Agent-Setup-1.0.14.exe /VERYSILENT /ServerHost=10.0.0.5 /Port=7443` |
+| **Silent Windows agent** | `CherrySentinel-Agent-Setup-<VERSION>.exe /VERYSILENT /ServerHost=10.0.0.5 /Port=7443` |
 
 ```bash
 # Linux (metrics + nginx/PHP/Docker/Node logs + allowlisted remediation)
-tar -xzf CherrySentinel-Linux-Agent-1.0.12-linux-x64.tar.gz
-cd CherrySentinel-Linux-Agent-1.0.12-linux-x64
+tar -xzf CherrySentinel-Linux-Agent-<VERSION>-linux-x64.tar.gz
+cd CherrySentinel-Linux-Agent-<VERSION>-linux-x64
 sudo ./install-agent.sh --host <CENTRAL_IP> --port 7443
 # status: cat /var/lib/cherrysentinel/status.json
 # docs: docs/linux-agent.md
@@ -293,7 +299,8 @@ flowchart LR
 
 ```bash
 curl -k https://localhost:7443/api/v1/health
-# { "status":"ok", "product":"Cherry Sentinel Central", "version":"1.0.11", ... }
+# Verify status, product and the version reported by the running Central build.
+# Do not hard-code a version here; it changes with each build.
 
 curl -k https://localhost:7443/api/v1/agents
 # online, hostIp, centralUrl, agentVersion, platform, lastError
@@ -594,19 +601,21 @@ dotnet publish src/CherrySentinel.Agent/CherrySentinel.Agent.csproj `
 ```mermaid
 timeline
   title Cherry Sentinel product roadmap
-  section Phase 0
-    Durable actions + fleet inventory + versions + Linux client : done
-  section Phase 1
-    Enrollment token + API auth + policy + audit : done (v1.0.13)
-  section Phase 2
-    Timeline + process tree + isolate + evidence : next
-  section Phase 3
-    Light EPP hash/quarantine : planned
-  section Phase 4
-    Full Linux collectors journald/ss/proc : planned
+  section Delivered
+    Enrollment, policy and audit foundations : done
+    Linux and legacy Windows agent support : done
+    Sentinel Brain bounded investigation : done
+    Durable investigation history and evidence timeline : done
+  section Next
+    Campaign-scoped AI Investigator and typed read-only tools : planned
+    Analyst investigation workspace and evidence graph : planned
+    Human-approved response proposals and execution audit : planned
   section Later
-    Scale · reports · XDR connectors : planned
+    EPP hash reputation and quarantine : planned
+    Expanded Linux telemetry and XDR connectors : planned
+    Scale testing, retention controls and executive reporting : planned
 ```
+
 
 Details: [`docs/roadmap-trellix-class.md`](docs/roadmap-trellix-class.md)
 
