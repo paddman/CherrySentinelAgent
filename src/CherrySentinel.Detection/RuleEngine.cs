@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CherrySentinel.Core.Abstractions;
 using CherrySentinel.Core.Configuration;
+using CherrySentinel.Core.Security;
 using CherrySentinel.Detection.Rules;
 using CherrySentinel.Shared.Models;
 using Microsoft.Extensions.Logging;
@@ -15,7 +16,13 @@ public sealed class RuleEngine : IDetectionEngine
     private readonly ILogger<RuleEngine> _logger;
     private List<DetectionRuleDefinition> _rules = [];
     private readonly Dictionary<string, DateTimeOffset> _cooldowns = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _seenEventKeys = new(StringComparer.Ordinal);
+    private const int MaxSeenKeys = 200_000;
+    private readonly HashSet<SecurityEventKey> _seenEventKeys = [];
+    private readonly Queue<SecurityEventKey> _seenOrder = new();
+    private sealed record EventWindow(List<SecurityEventRecord> Events, HashSet<SecurityEventRecord> Fresh);
+
+    public int EventWindowMinutes => _rules.Select(r => r.WindowMinutes).DefaultIfEmpty(10).Max();
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         PropertyNameCaseInsensitive = true
@@ -102,36 +109,38 @@ public sealed class RuleEngine : IDetectionEngine
         IReadOnlyList<NetworkConnectionRecord> recentConnections,
         CancellationToken cancellationToken)
     {
-        // Deduplicate malformed/replayed events
-        var deduped = new List<SecurityEventRecord>();
+        // SQLite supplies overlapping snapshots. Keep prior records as context, but only
+        // emit a match when at least one of its contributing events is new.
+        var now = DateTimeOffset.UtcNow;
+        var windowStart = now.AddMinutes(-EventWindowMinutes);
+        var window = new EventWindow([], []);
+        var keys = new HashSet<SecurityEventKey>();
         foreach (var e in recentEvents)
         {
-            var key = $"{e.EventRecordId}:{e.EventId}:{e.TimestampUtc:O}:{e.SourceIp}:{e.Username}";
-            if (_seenEventKeys.Add(key))
-            {
-                deduped.Add(e);
-            }
+            if (e.TimestampUtc < windowStart || e.TimestampUtc > now) continue;
+            var key = e.GetEventKey();
+            if (!keys.Add(key)) continue;
+            window.Events.Add(e);
+            if (!_seenEventKeys.Contains(key)) window.Fresh.Add(e);
         }
 
-        if (_seenEventKeys.Count > 200_000)
-        {
-            _seenEventKeys.Clear();
-        }
+        foreach (var key in _cooldowns.Where(pair => pair.Value <= now).Select(pair => pair.Key).ToArray())
+            _cooldowns.Remove(key);
 
         var alerts = new List<DetectionAlert>();
-        var now = DateTimeOffset.UtcNow;
-
         foreach (var rule in _rules)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            IEnumerable<DetectionAlert> produced = rule.Type.ToLowerInvariant() switch
+            var type = rule.Type.ToLowerInvariant();
+            if (type != "network" && window.Fresh.Count == 0) continue;
+            IEnumerable<DetectionAlert> produced = type switch
             {
-                "sequence" => EvaluateSequence(rule, deduped, now),
+                "sequence" => EvaluateSequence(rule, window, now),
                 "network" => EvaluateNetwork(rule, recentConnections, now),
-                "presence" => EvaluatePresence(rule, deduped, now),
-                "process_match" => EvaluateProcessMatch(rule, deduped, now),
-                "event_volume" => EvaluateEventVolume(rule, deduped, now),
-                _ => EvaluateThreshold(rule, deduped, now)
+                "presence" => EvaluatePresence(rule, window, now),
+                "process_match" => EvaluateProcessMatch(rule, window, now),
+                "event_volume" => EvaluateEventVolume(rule, window, now),
+                _ => EvaluateThreshold(rule, window, now)
             };
 
             foreach (var alert in produced)
@@ -142,7 +151,14 @@ public sealed class RuleEngine : IDetectionEngine
                     continue;
                 }
 
-                var cdKey = $"{rule.Id}|{alert.SourceIp}|{alert.DestinationIp}|{alert.Username}";
+                alert.LogOnly = rule.LogOnly;
+                // A new username within a spray must not bypass the source's cooldown.
+                var cdKey = rule.Id switch
+                {
+                    "INTERNAL_PASSWORD_SPRAY" => $"{rule.Id}|{alert.SourceIp}|{alert.DestinationIp}",
+                    "DISTRIBUTED_PASSWORD_SPRAY" => $"{rule.Id}|{alert.DestinationIp}",
+                    _ => $"{rule.Id}|{alert.SourceIp}|{alert.DestinationIp}|{alert.Username}"
+                };
                 if (_cooldowns.TryGetValue(cdKey, out var until) && until > now)
                 {
                     alert.Suppressed = true;
@@ -155,16 +171,25 @@ public sealed class RuleEngine : IDetectionEngine
             }
         }
 
+        foreach (var e in window.Fresh)
+        {
+            var key = e.GetEventKey();
+            _seenEventKeys.Add(key);
+            _seenOrder.Enqueue(key);
+            if (_seenOrder.Count > MaxSeenKeys)
+                _seenEventKeys.Remove(_seenOrder.Dequeue());
+        }
+
         return Task.FromResult<IReadOnlyList<DetectionAlert>>(alerts);
     }
 
     private IEnumerable<DetectionAlert> EvaluateThreshold(
         DetectionRuleDefinition rule,
-        IReadOnlyList<SecurityEventRecord> events,
+        EventWindow window,
         DateTimeOffset now)
     {
         var windowStart = now.AddMinutes(-rule.WindowMinutes);
-        var scoped = FilterEvents(rule, events, windowStart, now);
+        var scoped = FilterEvents(rule, window.Events, windowStart, now);
 
         if (scoped.Count < Math.Max(1, rule.MinEventCount))
         {
@@ -188,6 +213,7 @@ public sealed class RuleEngine : IDetectionEngine
         foreach (var g in groups)
         {
             var list = g.ToList();
+            if (!list.Any(window.Fresh.Contains)) continue;
             var distinctUsers = list.Select(x => Norm(x.Username)).Where(x => x != "-").Distinct(StringComparer.OrdinalIgnoreCase).Count();
             var distinctSources = list.Select(x => Norm(x.SourceIp)).Where(x => x != "-").Distinct(StringComparer.OrdinalIgnoreCase).Count();
 
@@ -209,11 +235,11 @@ public sealed class RuleEngine : IDetectionEngine
     /// </summary>
     private IEnumerable<DetectionAlert> EvaluatePresence(
         DetectionRuleDefinition rule,
-        IReadOnlyList<SecurityEventRecord> events,
+        EventWindow window,
         DateTimeOffset now)
     {
         var windowStart = now.AddMinutes(-rule.WindowMinutes);
-        var scoped = FilterEvents(rule, events, windowStart, now);
+        var scoped = FilterEvents(rule, rule.MinEventCount <= 1 ? window.Fresh : window.Events, windowStart, now);
 
         if (scoped.Count < Math.Max(1, rule.MinEventCount))
         {
@@ -224,6 +250,7 @@ public sealed class RuleEngine : IDetectionEngine
                      $"{e.EventId}|{Norm(e.ServiceName)}|{Norm(e.TaskName)}|{Norm(e.Username)}|{Norm(e.ProcessPath)}|{Norm(e.ComputerName)}"))
         {
             var list = g.ToList();
+            if (!list.Any(window.Fresh.Contains)) continue;
             if (list.Count < Math.Max(1, rule.MinEventCount))
             {
                 continue;
@@ -238,11 +265,11 @@ public sealed class RuleEngine : IDetectionEngine
     /// </summary>
     private IEnumerable<DetectionAlert> EvaluateProcessMatch(
         DetectionRuleDefinition rule,
-        IReadOnlyList<SecurityEventRecord> events,
+        EventWindow window,
         DateTimeOffset now)
     {
         var windowStart = now.AddMinutes(-rule.WindowMinutes);
-        var scoped = FilterEvents(rule, events, windowStart, now)
+        var scoped = FilterEvents(rule, rule.MinEventCount <= 1 ? window.Fresh : window.Events, windowStart, now)
             .Where(e => MatchesProcessCriteria(rule, e))
             .ToList();
 
@@ -254,6 +281,7 @@ public sealed class RuleEngine : IDetectionEngine
         foreach (var g in scoped.GroupBy(e => $"{Norm(e.ProcessPath)}|{Norm(e.ComputerName)}|{e.EventId}"))
         {
             var list = g.ToList();
+            if (!list.Any(window.Fresh.Contains)) continue;
             if (list.Count < Math.Max(1, rule.MinEventCount))
             {
                 continue;
@@ -268,11 +296,11 @@ public sealed class RuleEngine : IDetectionEngine
     /// </summary>
     private IEnumerable<DetectionAlert> EvaluateEventVolume(
         DetectionRuleDefinition rule,
-        IReadOnlyList<SecurityEventRecord> events,
+        EventWindow window,
         DateTimeOffset now)
     {
         var windowStart = now.AddMinutes(-rule.WindowMinutes);
-        var scoped = FilterEvents(rule, events, windowStart, now);
+        var scoped = FilterEvents(rule, window.Events, windowStart, now);
         if (scoped.Count < Math.Max(1, rule.MinEventCount))
         {
             yield break;
@@ -281,6 +309,7 @@ public sealed class RuleEngine : IDetectionEngine
         foreach (var g in scoped.GroupBy(e => $"{e.EventId}|{Norm(e.ComputerName)}"))
         {
             var list = g.ToList();
+            if (!list.Any(window.Fresh.Contains)) continue;
             if (list.Count < Math.Max(1, rule.MinEventCount))
             {
                 continue;
@@ -299,12 +328,13 @@ public sealed class RuleEngine : IDetectionEngine
 
     private static List<SecurityEventRecord> FilterEvents(
         DetectionRuleDefinition rule,
-        IReadOnlyList<SecurityEventRecord> events,
+        IEnumerable<SecurityEventRecord> events,
         DateTimeOffset windowStart,
         DateTimeOffset now)
     {
         var scoped = events
             .Where(e => e.TimestampUtc >= windowStart && e.TimestampUtc <= now)
+            .Where(e => string.IsNullOrEmpty(rule.Channel) || string.Equals(e.Channel, rule.Channel, StringComparison.OrdinalIgnoreCase))
             .Where(e => rule.EventIds.Count == 0 || rule.EventIds.Contains(e.EventId))
             .Where(e => rule.LogonTypes.Count == 0 || (e.LogonType.HasValue && rule.LogonTypes.Contains(e.LogonType.Value)))
             .Where(e => rule.DestinationPorts.Count == 0 ||
@@ -344,40 +374,82 @@ public sealed class RuleEngine : IDetectionEngine
 
     private IEnumerable<DetectionAlert> EvaluateSequence(
         DetectionRuleDefinition rule,
-        IReadOnlyList<SecurityEventRecord> events,
+        EventWindow window,
         DateTimeOffset now)
     {
-        var windowStart = now.AddMinutes(-rule.WindowMinutes);
-        var scoped = events.Where(e => e.TimestampUtc >= windowStart && e.TimestampUtc <= now).ToList();
-        var failures = scoped.Where(e => e.EventId == rule.FailureEventId).ToList();
-        var successes = scoped.Where(e => e.EventId == rule.SuccessEventId).ToList();
-        var privs = rule.PrivilegeEventId > 0
+        var scoped = FilterEvents(rule, window.Events, now.AddMinutes(-rule.WindowMinutes), now);
+        var matchSource = rule.MatchFields.Contains("SourceIp", StringComparer.OrdinalIgnoreCase);
+        var matchUser = rule.MatchFields.Contains("Username", StringComparer.OrdinalIgnoreCase);
+
+        // Index by host and configured identity fields to avoid scanning every failure for every logon.
+        (string, string, string, string) Key(SecurityEventRecord e) =>
+            (e.AgentId, Norm(e.ComputerName).ToUpperInvariant(),
+                matchSource ? Norm(e.SourceIp).ToUpperInvariant() : "",
+                matchUser ? Norm(e.Username).ToUpperInvariant() : "");
+
+        var failures = scoped.Where(e => e.EventId == rule.FailureEventId).ToLookup(Key);
+        var sessionIds = new Dictionary<SecurityEventRecord, string?>();
+        string? SessionId(SecurityEventRecord privilege)
+        {
+            if (!sessionIds.TryGetValue(privilege, out var id))
+            {
+                id = WindowsEventData.Parse(privilege.RawXml).GetValueOrDefault("SubjectLogonId");
+                sessionIds[privilege] = id;
+            }
+            return id;
+        }
+
+        var privileges = rule.PrivilegeEventId > 0
             ? scoped.Where(e => e.EventId == rule.PrivilegeEventId).ToList()
             : [];
 
-        foreach (var success in successes)
+        foreach (var success in scoped.Where(e => e.EventId == rule.SuccessEventId))
         {
-            var relatedFailures = failures.Where(f => Matches(rule, f, success)).ToList();
-            if (relatedFailures.Count < Math.Max(1, rule.MinFailures))
-            {
+            if (Norm(success.ComputerName) == "-" || Norm(success.AgentId) == "-" ||
+                (matchSource && Norm(success.SourceIp) == "-") || (matchUser && Norm(success.Username) == "-"))
                 continue;
-            }
+
+            var key = Key(success);
+            if (!failures.Contains(key)) continue;
+            var evidence = failures[key]
+                .Where(f => f.TimestampUtc < success.TimestampUtc && (!matchUser || CompatibleDomain(f, success)))
+                .OrderBy(f => f.TimestampUtc)
+                .ToList();
+            if (evidence.Count < Math.Max(1, rule.MinFailures)) continue;
+            evidence.Add(success);
 
             if (rule.PrivilegeEventId > 0)
             {
-                var hasPriv = privs.Any(p =>
-                    p.TimestampUtc >= success.TimestampUtc.AddMinutes(-2) &&
-                    p.TimestampUtc <= success.TimestampUtc.AddMinutes(2));
-                if (!hasPriv)
-                {
-                    continue;
-                }
+                var logonId = WindowsEventData.Parse(success.RawXml).GetValueOrDefault("TargetLogonId");
+                var privilege = privileges.FirstOrDefault(p =>
+                    p.AgentId == success.AgentId && SameValue(p.ComputerName, success.ComputerName) &&
+                    SameValue(p.Username, success.Username) && CompatibleDomain(p, success) &&
+                    (p.TimestampUtc - success.TimestampUtc).Duration() <= TimeSpan.FromMinutes(2) &&
+                    SameSession(logonId, SessionId(p), p.TimestampUtc >= success.TimestampUtc));
+                if (privilege is null) continue;
+                evidence.Add(privilege);
             }
 
-            var evidence = relatedFailures.Concat(new[] { success }).Concat(privs.Take(3)).ToList();
+            if (!evidence.Any(window.Fresh.Contains)) continue;
             yield return BuildAlert(rule, evidence, 1, 0, now);
         }
     }
+
+    private static bool SameSession(string? logonId, string? subjectId, bool inOrder)
+    {
+        // Older records may lack both IDs. In that case require chronological order in addition
+        // to the host, account, domain and two-minute checks above.
+        if (Norm(logonId) == "-" && Norm(subjectId) == "-")
+            return inOrder;
+
+        return SameValue(logonId, subjectId) && !string.Equals(logonId, "0x0", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool SameValue(string? a, string? b) =>
+        Norm(a) != "-" && string.Equals(Norm(a), Norm(b), StringComparison.OrdinalIgnoreCase);
+
+    private static bool CompatibleDomain(SecurityEventRecord a, SecurityEventRecord b) =>
+        Norm(a.Domain) == "-" || Norm(b.Domain) == "-" || SameValue(a.Domain, b.Domain);
 
     private IEnumerable<DetectionAlert> EvaluateNetwork(
         DetectionRuleDefinition rule,
@@ -436,26 +508,6 @@ public sealed class RuleEngine : IDetectionEngine
         }
     }
 
-    private static bool Matches(DetectionRuleDefinition rule, SecurityEventRecord a, SecurityEventRecord b)
-    {
-        foreach (var field in rule.MatchFields)
-        {
-            switch (field.ToLowerInvariant())
-            {
-                case "sourceip":
-                    if (!string.Equals(Norm(a.SourceIp), Norm(b.SourceIp), StringComparison.OrdinalIgnoreCase))
-                        return false;
-                    break;
-                case "username":
-                    if (!string.Equals(Norm(a.Username), Norm(b.Username), StringComparison.OrdinalIgnoreCase))
-                        return false;
-                    break;
-            }
-        }
-
-        return true;
-    }
-
     private DetectionAlert BuildAlert(
         DetectionRuleDefinition rule,
         List<SecurityEventRecord> evidence,
@@ -463,6 +515,9 @@ public sealed class RuleEngine : IDetectionEngine
         int distinctDests,
         DateTimeOffset now)
     {
+        // Always retain the successful logon and any privilege event at the end of a long sequence.
+        var sample = rule.Type.Equals("sequence", StringComparison.OrdinalIgnoreCase)
+            ? evidence.TakeLast(25) : evidence.Take(25);
         return new DetectionAlert
         {
             TimestampUtc = now,
@@ -479,15 +534,21 @@ public sealed class RuleEngine : IDetectionEngine
             EventCount = evidence.Count,
             DistinctUserCount = distinctUsers,
             DistinctDestinationCount = distinctDests,
-            EvidenceJson = JsonSerializer.Serialize(evidence.Take(25).Select(e => new
+            EvidenceJson = JsonSerializer.Serialize(sample.Select(e => new
             {
                 e.EventId,
+                e.EventRecordId,
+                e.Channel,
+                e.ProviderName,
+                e.TaskName,
+                e.ServiceName,
                 e.TimestampUtc,
                 e.Username,
                 e.SourceIp,
                 e.LogonType,
                 e.LogonProcess,
                 e.Status,
+                e.SubStatus,
                 e.ProcessId,
                 e.ProcessPath
             }), JsonOptions)

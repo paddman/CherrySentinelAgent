@@ -21,6 +21,13 @@
 | Privilege | Group Change | `PRIVILEGED_GROUP_CHANGE` | 4728/4732 | Local + post-pivot |
 | Persistence | New Service | `NEW_SERVICE_INSTALLED` | 4697/7045 | After foothold |
 | Persistence | Scheduled Task | `SCHEDULED_TASK_CREATED` | 4698 | After foothold |
+| Persistence | Scheduled Task Updated | `SCHEDULED_TASK_UPDATED` | Security 4702 | เครื่องที่แก้ไขงาน |
+| Defense Evasion | Security Log Cleared | `SECURITY_LOG_CLEARED` | Security 1102 | เครื่องที่ล้างบันทึก |
+| Defense Evasion | Audit Policy Changed | `AUDIT_POLICY_CHANGED` | Security 4719 | เครื่องที่เปลี่ยนนโยบาย |
+| Malware | Defender Threat Detected | `DEFENDER_THREAT_DETECTED` | Defender 1116 | เครื่องที่ตรวจพบ |
+| Defense Evasion | Real-Time Protection Disabled | `DEFENDER_REALTIME_DISABLED` | Defender 5001 | เครื่องที่ปิดการป้องกัน |
+| Defense Evasion | Tamper Protection Blocked a Change | `DEFENDER_TAMPER_BLOCKED` | Defender 5013 | เครื่องที่ Defender ป้องกันการแก้ไขไว้ได้ |
+| Web | Sensitive File Probe | `LNX_SENSITIVE_FILE_PROBE` | nginx / Apache 9007 | IP ที่เห็นในบันทึกเว็บ |
 | Persistence | Account Created | `ACCOUNT_CREATED` | 4720 | After foothold |
 
 ## ตามรอยไปยังเครื่องอื่น (Lateral Path)

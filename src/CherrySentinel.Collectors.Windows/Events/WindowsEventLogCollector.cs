@@ -1,6 +1,5 @@
 using System.Diagnostics.Eventing.Reader;
 using System.Runtime.Versioning;
-using System.Xml.Linq;
 using CherrySentinel.Core.Abstractions;
 using CherrySentinel.Core.Compatibility;
 using CherrySentinel.Core.Configuration;
@@ -79,7 +78,7 @@ public sealed class WindowsEventLogCollector : IEventLogCollector
             }
             catch (EventLogNotFoundException ex)
             {
-                // IIS channels missing when IIS not installed — skip quietly
+                // Optional IIS and Defender channels are not present on every host.
                 _logger.LogInformation(ex, "Event log channel not present (skipped): {Log}", channel.LogName);
             }
             catch (Exception ex)
@@ -202,9 +201,7 @@ public sealed class WindowsEventLogCollector : IEventLogCollector
         try { rawXml = EventDataSanitizer.SanitizeXml(record.ToXml()); }
         catch { rawXml = string.Empty; }
 
-        Dictionary<string, string> data;
-        try { data = ParseEventData(rawXml); }
-        catch { data = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); }
+        var data = WindowsEventData.Parse(rawXml);
         var eventId = record.Id;
 
         var result = new SecurityEventRecord
@@ -234,6 +231,20 @@ public sealed class WindowsEventLogCollector : IEventLogCollector
         result.ProcessPath = First(data, "ProcessName", "NewProcessName", "ImagePath", "ServiceFileName");
         result.ServiceName = First(data, "ServiceName");
         result.TaskName = First(data, "TaskName");
+
+        // Task definitions can contain arguments and Defender paths can contain URLs.
+        // Keep only the selected fields and the event reference for these new subscriptions.
+        if (eventId == 4702 || result.Channel.Equals("Microsoft-Windows-Windows Defender/Operational", StringComparison.OrdinalIgnoreCase))
+        {
+            result.RawXml = string.Empty;
+            if (eventId == 1116)
+            {
+                result.Status = First(data, "Threat Name");
+                result.SubStatus = First(data, "Threat ID");
+                result.Username ??= First(data, "Detection User");
+            }
+        }
+
         // Keep parent path in raw XML; also stamp parent onto ServiceName if empty for IIS w3wp parent matching
         var parent = First(data, "ParentProcessName", "CreatorProcessName");
         if (!string.IsNullOrWhiteSpace(parent) && string.IsNullOrWhiteSpace(result.ServiceName))
@@ -270,37 +281,6 @@ public sealed class WindowsEventLogCollector : IEventLogCollector
         }
 
         return int.TryParse(raw, out var pid) ? pid : 0;
-    }
-
-    private static Dictionary<string, string> ParseEventData(string xml)
-    {
-        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (string.IsNullOrWhiteSpace(xml))
-        {
-            return map;
-        }
-
-        try
-        {
-            var doc = XDocument.Parse(xml);
-            XNamespace ns = "http://schemas.microsoft.com/win/2004/08/events/event";
-            foreach (var data in doc.Descendants(ns + "Data"))
-            {
-                var name = data.Attribute("Name")?.Value;
-                if (string.IsNullOrEmpty(name))
-                {
-                    continue;
-                }
-
-                map[name] = data.Value?.Trim() ?? string.Empty;
-            }
-        }
-        catch
-        {
-            // leave empty
-        }
-
-        return map;
     }
 
     private static string? First(Dictionary<string, string> data, params string[] keys)

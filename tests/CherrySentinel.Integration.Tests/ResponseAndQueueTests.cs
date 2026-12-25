@@ -14,6 +14,26 @@ namespace CherrySentinel.Integration.Tests;
 public class ResponseAndQueueTests
 {
     [Fact]
+    public async Task LogOnlyRule_RemainsLogOnly_InIpsMode()
+    {
+        var executor = new LocalResponseExecutor(
+            Options.Create(new ResponseOptions { Mode = "Ips", DetectOnly = false, LogOnlyMode = false }),
+            Options.Create(new AgentOptions { Mode = "Ips", DetectOnly = false }),
+            new RuntimePolicyState(),
+            new FirewallBlocker(NullLogger<FirewallBlocker>.Instance),
+            NullLogger<LocalResponseExecutor>.Instance);
+        Assert.True(executor.IsIpsMode);
+
+        var result = await executor.ExecuteAsync(new DetectionAlert
+        {
+            RuleId = "SECURITY_LOG_CLEARED", Severity = Severity.Critical, LogOnly = true
+        }, CancellationToken.None);
+
+        Assert.Equal("LogOnly", result.ActionType);
+        Assert.Equal("Completed", result.Status);
+    }
+
+    [Fact]
     public async Task DetectOnly_Default_DoesNot_Block_Without_Approval()
     {
         var agent = Options.Create(new AgentOptions { AgentId = "a", ComputerName = "h", DetectOnly = true });

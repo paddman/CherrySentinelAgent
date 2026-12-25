@@ -21,6 +21,7 @@ public sealed class DetectionAlert
     public int DistinctUserCount { get; set; }
     public int DistinctDestinationCount { get; set; }
     public string EvidenceJson { get; set; } = "[]";
+    public bool LogOnly { get; set; }
     public bool Suppressed { get; set; }
     public DateTimeOffset? CooldownUntilUtc { get; set; }
 }

@@ -16,4 +16,8 @@
     <ProjectReference Include="..\..\src\CherrySentinel.Detection\CherrySentinel.Detection.csproj" />
     <ProjectReference Include="..\..\src\CherrySentinel.Shared\CherrySentinel.Shared.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\CherrySentinel.Agent.Linux\Detection\LinuxLogAnalyzer.cs" Link="Linux\LinuxLogAnalyzer.cs" />
+    <Compile Include="..\..\src\CherrySentinel.Agent.Linux\Collectors\LogFileTailer.cs" Link="Linux\LogFileTailer.cs" />
+  </ItemGroup>
 </Project>

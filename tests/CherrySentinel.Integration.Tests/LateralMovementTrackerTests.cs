@@ -93,6 +93,71 @@ public class LateralMovementTrackerTests
         Assert.Empty(tracker.FindByHostOrIp("203.0.113.1"));
     }
 
+    private static Task<IReadOnlyList<Incident>> Correlate(AgentIngestBatch batch) =>
+        new CrossHostCorrelator(new NullCentralStore(), Options.Create(new CorrelationOptions()),
+            NullLogger<CrossHostCorrelator>.Instance).CorrelateAsync(batch, CancellationToken.None);
+
+    [Theory]
+    [InlineData("match")]
+    [InlineData("early")]
+    [InlineData("expired")]
+    [InlineData("other-user")]
+    [InlineData("other-domain")]
+    [InlineData("other-host")]
+    [InlineData("other-agent")]
+    [InlineData("other-source")]
+    [InlineData("duplicate")]
+    public async Task SpraySuccess_Requires_Five_Unique_Prior_Failures_For_The_Same_Identity(string scenario)
+    {
+        var now = DateTimeOffset.UtcNow;
+        SecurityEventRecord Login(int id, long record, string user) => new()
+        {
+            EventId = id, EventRecordId = record, TimestampUtc = now.AddSeconds(-record),
+            ComputerName = "server", AgentId = "agent", SourceIp = "192.0.2.1", Username = user, Domain = "LAB"
+        };
+        var success = Login(4624, 1, "Alice");
+        var events = Enumerable.Range(2, 20).Select(i => Login(4625, i, $"user{i % 5}")).ToList();
+        events.Insert(0, success); // Batch order need not match event time.
+        events.AddRange(Enumerable.Range(22, 5).Select(i => Login(4625, i, "alice")));
+        events.Add(Login(4625, 27, "other")); // Earliest event belongs to someone else.
+        switch (scenario)
+        {
+            case "early": success.TimestampUtc = now.AddMinutes(-1); break;
+            case "expired": events[^2].TimestampUtc = now.AddMinutes(-16); break;
+            case "other-user": success.Username = "bob"; break;
+            case "other-domain": success.Domain = "OTHER"; break;
+            case "other-host": success.ComputerName = "server2"; break;
+            case "other-agent": success.AgentId = "agent2"; break;
+            case "other-source": success.SourceIp = "192.0.2.2"; break;
+            case "duplicate": events[^2] = events[^3]; break;
+        }
+
+        var incidents = await Correlate(new AgentIngestBatch { SecurityEvents = events });
+        Assert.Equal(2, incidents.Count); // Local and cross-host views.
+        Assert.All(incidents, i =>
+        {
+            Assert.Equal(scenario == "match", i.SuccessfulLoginDetected);
+            Assert.Equal(scenario == "duplicate" ? 25 : 26, i.FailedAttempts);
+            if (scenario == "match") Assert.Equal("Alice", i.Username);
+        });
+        Assert.Equal(scenario == "match", incidents.Any(i => i.RuleId == "SPRAY_THEN_SUCCESS"));
+    }
+
+    [Fact]
+    public async Task SuccessfulLogon_With_Network_Context_Only_Remains_Authentication_Activity()
+    {
+        var incidents = await Correlate(new AgentIngestBatch
+        {
+            SecurityEvents = [new() { EventId = 4624, SourceIp = "192.0.2.1", Username = "alice",
+                TimestampUtc = DateTimeOffset.UtcNow, ComputerName = "server", AgentId = "agent" }],
+            NetworkConnections = [new() { LocalAddress = "192.0.2.1", IsNew = true }]
+        });
+        var incident = Assert.Single(incidents);
+        Assert.Equal("AUTH_ACTIVITY", incident.RuleId);
+        Assert.True(incident.SuccessfulLoginDetected);
+        Assert.DoesNotContain("Spray", incident.Title);
+    }
+
     private sealed class NullCentralStore : ICentralStore
     {
         public Task InitializeAsync() => Task.CompletedTask;

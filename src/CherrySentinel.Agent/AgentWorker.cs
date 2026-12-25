@@ -245,12 +245,13 @@ public sealed class AgentWorker : BackgroundService
         }
 
         // Include recent persisted events for sliding windows (bounded so DB scan cannot starve transport).
-        var from = DateTimeOffset.UtcNow.AddMinutes(-10);
-        var recent = await _store.QuerySecurityEventsAsync(from, DateTimeOffset.UtcNow, cancellationToken: CancellationToken.None);
+        var now = DateTimeOffset.UtcNow;
+        var from = now.AddMinutes(-_detectionEngine.EventWindowMinutes);
+        var recent = await _store.QuerySecurityEventsAsync(from, now, cancellationToken: CancellationToken.None);
         var merged = recent
             .Concat(events)
-            .GroupBy(e => e.EventRecordId + ":" + e.EventId + ":" + e.TimestampUtc.ToString("O"))
-            .Select(g => g.First())
+            .Where(e => e.TimestampUtc >= from && e.TimestampUtc <= now)
+            .DistinctBy(e => e.GetEventKey())
             .OrderByDescending(e => e.TimestampUtc)
             .Take(5000)
             .ToList();

@@ -17,6 +17,10 @@ public sealed class DetectionRuleDefinition
     public string Type { get; set; } = "threshold";
     public string Description { get; set; } = string.Empty;
 
+    /// <summary>Optional Windows event channel. Empty matches all channels.</summary>
+    public string Channel { get; set; } = string.Empty;
+    /// <summary>Report this signal without invoking automatic containment in IPS mode.</summary>
+    public bool LogOnly { get; set; }
     public List<int> EventIds { get; set; } = [];
     public int WindowMinutes { get; set; } = 5;
     public int MinEventCount { get; set; }

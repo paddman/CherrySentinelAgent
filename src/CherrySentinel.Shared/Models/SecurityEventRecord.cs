@@ -2,6 +2,10 @@ namespace CherrySentinel.Shared.Models;
 
 public sealed class SecurityEventRecord
 {
+    // Event record numbers are local to the machine and channel, and can reset after a log clear.
+    public SecurityEventKey GetEventKey() =>
+        new(AgentId, ComputerName, Channel, EventRecordId, EventId, TimestampUtc, SourceIp, Username);
+
     public long Id { get; set; }
     public DateTimeOffset TimestampUtc { get; set; }
     public string ComputerName { get; set; } = string.Empty;
@@ -31,3 +35,7 @@ public sealed class SecurityEventRecord
     public long EventRecordId { get; set; }
     public DateTimeOffset CollectedAtUtc { get; set; } = DateTimeOffset.UtcNow;
 }
+
+public readonly record struct SecurityEventKey(
+    string AgentId, string ComputerName, string Channel, long RecordId, int EventId,
+    DateTimeOffset TimestampUtc, string? SourceIp, string? Username);

@@ -8,6 +8,8 @@ Windows Server **2012 → 2025** · Linux agent client · self-contained install
 
 Detects **password spray, brute force, lateral movement**, and abnormal process/service activity — and attributes **which host · process · Windows service** connected to **which IP:port**.
 
+The [Windows rules](docs/detection-rules.md) also flag Security log clears, audit and scheduled task changes, Defender detections, and changes to protection. The [.NET Linux agent](docs/linux-agent.md) checks nginx and Apache request targets for web probes, including attempts to read sensitive files.
+
 Default posture: **IDS / detect-only** (optional IPS auto-block).
 
 ---
