@@ -89,7 +89,12 @@ public sealed class EventLogCollectorOptions
         new()
         {
             LogName = "Security",
-            EventIds = [4624, 4625, 4648, 4672, 4688, 4697, 4698, 4720, 4728, 4732, 5156, 5157]
+            EventIds = [1102, 4624, 4625, 4648, 4672, 4688, 4697, 4698, 4702, 4719, 4720, 4728, 4732, 5156, 5157]
+        },
+        new()
+        {
+            LogName = "Microsoft-Windows-Windows Defender/Operational",
+            EventIds = [1116, 5001, 5013]
         },
         new()
         {

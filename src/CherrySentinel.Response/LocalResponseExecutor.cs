@@ -64,14 +64,14 @@ public sealed class LocalResponseExecutor : IResponseExecutor
     public async Task<ResponseActionRecord> ExecuteAsync(DetectionAlert alert, CancellationToken cancellationToken)
     {
         // --- IDS path: always log ---
-        if (IsIdsMode || !MeetsAutoBlockSeverity(alert.Severity))
+        if (alert.LogOnly || IsIdsMode || !MeetsAutoBlockSeverity(alert.Severity))
         {
             var record = BaseRecord("LogOnly", alert.AlertId, string.Empty);
             record.Requester = "local-ids";
             record.Reason = $"IDS {alert.RuleId}: {alert.Title}";
             record.Status = "Completed";
             record.BeforeState = "n/a";
-            record.Result = IsIdsMode
+            record.Result = alert.LogOnly || IsIdsMode
                 ? "IDS detect-only: alert logged, no containment"
                 : $"IDS: severity {alert.Severity} below auto-block threshold {_options.AutoBlockMinSeverity}";
             record.RollbackCommand = string.Empty;

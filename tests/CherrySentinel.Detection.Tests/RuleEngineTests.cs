@@ -110,7 +110,7 @@ public class RuleEngineTests
         events.Add(new SecurityEventRecord
         {
             EventId = 4624,
-            TimestampUtc = now.AddMinutes(-1),
+            TimestampUtc = now,
             SourceIp = "10.0.105.35",
             Username = "jdoe",
             ComputerName = "10.0.105.190",
@@ -131,7 +131,7 @@ public class RuleEngineTests
         var first = await engine.EvaluateAsync(events, Array.Empty<NetworkConnectionRecord>(), CancellationToken.None);
         var second = await engine.EvaluateAsync(events, Array.Empty<NetworkConnectionRecord>(), CancellationToken.None);
         Assert.Contains(first, a => a.RuleId == "INTERNAL_PASSWORD_SPRAY" && !a.Suppressed);
-        // Same event keys suppressed from re-count; may still fire if other rules, but spray window uses deduped empty-ish set
+        // Replayed evidence alone must not re-emit the alert.
         Assert.DoesNotContain(second, a => a.RuleId == "INTERNAL_PASSWORD_SPRAY" && !a.Suppressed);
     }
 

@@ -344,7 +344,7 @@ internal sealed class LinuxAgentWorker : BackgroundService
                     _alertBuf.Add(result.Alert);
             }
 
-            if (autoRemediate &&
+            if (autoRemediate && result.Alert?.LogOnly != true &&
                 !string.IsNullOrEmpty(result.SuggestedActionType) &&
                 result.SuggestedActionType != "LogOnly")
             {
@@ -553,7 +553,9 @@ internal sealed class LinuxAgentWorker : BackgroundService
             "/var/log/nginx/*.log",
             // apache
             "/var/log/apache2/error.log",
+            "/var/log/apache2/access.log",
             "/var/log/httpd/error_log",
+            "/var/log/httpd/access_log",
             // PHP
             "/var/log/php*-fpm.log",
             "/var/log/php/error.log",

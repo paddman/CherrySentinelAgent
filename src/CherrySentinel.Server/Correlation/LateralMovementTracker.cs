@@ -328,7 +328,9 @@ public sealed class LateralMovementTracker
                 or "SPRAY_THEN_SUCCESS" or "SUSPICIOUS_ACCOUNT_NAMES" => "credential_access",
             "MULTIPLE_INTERNAL_TARGETS" or "LATERAL_AUTH_PORT_SCAN" or "EXPLICIT_CREDENTIALS_LATERAL"
                 or "NETWORK_LOGON_BURST" or "RDP_LOGON_BURST" => "lateral_movement",
-            "NEW_SERVICE_INSTALLED" or "SCHEDULED_TASK_CREATED" or "ACCOUNT_CREATED" => "persistence",
+            "NEW_SERVICE_INSTALLED" or "SCHEDULED_TASK_CREATED" or "SCHEDULED_TASK_UPDATED" or "ACCOUNT_CREATED" => "persistence",
+            "SECURITY_LOG_CLEARED" or "AUDIT_POLICY_CHANGED" or "DEFENDER_REALTIME_DISABLED" or "DEFENDER_TAMPER_BLOCKED" => "defense_evasion",
+            "DEFENDER_THREAT_DETECTED" => "malware",
             "PRIVILEGED_LOGON_AFTER_FAILURES" or "PRIVILEGED_GROUP_CHANGE" => "privilege_escalation",
             _ => "other"
         };
@@ -388,6 +390,13 @@ public static class ThreatCatalog
         new() { Category = "persistence", Name = "New Service", MitreTactic = "Persistence", MitreTechnique = "T1543.003", DetectionRuleId = "NEW_SERVICE_INSTALLED", CrossHostTracking = "Persistence after pivot" },
         new() { Category = "persistence", Name = "Scheduled Task", MitreTactic = "Persistence / Execution", MitreTechnique = "T1053.005", DetectionRuleId = "SCHEDULED_TASK_CREATED", CrossHostTracking = "Persistence after pivot" },
         new() { Category = "persistence", Name = "Account Created", MitreTactic = "Persistence", MitreTechnique = "T1136.001", DetectionRuleId = "ACCOUNT_CREATED", CrossHostTracking = "Local account after compromise" },
+        new() { Category = "defense_evasion", Name = "Security Log Cleared", MitreTactic = "Defense Evasion", MitreTechnique = "T1070.001", DetectionRuleId = "SECURITY_LOG_CLEARED", CrossHostTracking = "Local endpoint (event 1102)" },
+        new() { Category = "defense_evasion", Name = "System Audit Policy Changed", MitreTactic = "Defense Evasion", MitreTechnique = "T1562.002", DetectionRuleId = "AUDIT_POLICY_CHANGED", CrossHostTracking = "Local endpoint (event 4719)" },
+        new() { Category = "persistence", Name = "Scheduled Task Updated", MitreTactic = "Persistence / Execution", MitreTechnique = "T1053.005", DetectionRuleId = "SCHEDULED_TASK_UPDATED", CrossHostTracking = "Local endpoint (event 4702)" },
+        new() { Category = "malware", Name = "Defender Threat Detected", DetectionRuleId = "DEFENDER_THREAT_DETECTED", CrossHostTracking = "Local endpoint (event 1116)" },
+        new() { Category = "defense_evasion", Name = "Defender Real-Time Protection Disabled", MitreTactic = "Defense Evasion", MitreTechnique = "T1562.001", DetectionRuleId = "DEFENDER_REALTIME_DISABLED", CrossHostTracking = "Local endpoint (event 5001)" },
+        new() { Category = "defense_evasion", Name = "Defender Tamper Protection Blocked a Change", MitreTactic = "Defense Evasion", MitreTechnique = "T1562.001", DetectionRuleId = "DEFENDER_TAMPER_BLOCKED", CrossHostTracking = "Local endpoint (event 5013)" },
+        new() { Category = "web", Name = "Sensitive File Probe", DetectionRuleId = "LNX_SENSITIVE_FILE_PROBE", CrossHostTracking = "Linux web log client address (event 9007)" },
         new() { Category = "credential_access", Name = "Suspicious Account Names", MitreTactic = "Credential Access", MitreTechnique = "T1110", DetectionRuleId = "SUSPICIOUS_ACCOUNT_NAMES", CrossHostTracking = "Volume-gated only" }
     ];
 }

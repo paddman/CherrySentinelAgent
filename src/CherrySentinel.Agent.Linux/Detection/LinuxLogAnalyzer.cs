@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.RegularExpressions;
 using CherrySentinel.Agent.Linux.Collectors;
 using CherrySentinel.Shared.Enums;
@@ -16,10 +17,6 @@ internal static partial class LinuxLogAnalyzer
         // nginx / reverse proxy
         (NginxCritical(), "LNX_NGINX_CRIT", "Nginx critical/error", Severity.High, 9001, true),
         (NginxUpstream(), "LNX_NGINX_UPSTREAM", "Nginx upstream failure", Severity.High, 9002, true),
-        (Http5xx(), "LNX_HTTP_5XX", "HTTP 5xx in access log", Severity.Medium, 9003, false),
-        (WebShellProbe(), "LNX_WEB_SHELL_PROBE", "Web shell / RCE probe in URL", Severity.Critical, 9004, true),
-        (SqlInjection(), "LNX_SQLi", "SQL injection pattern in request", Severity.High, 9005, false),
-        (PathTraversal(), "LNX_PATH_TRAV", "Path traversal probe", Severity.High, 9006, false),
 
         // PHP
         (PhpFatal(), "LNX_PHP_FATAL", "PHP fatal / parse error", Severity.High, 9101, true),
@@ -35,9 +32,9 @@ internal static partial class LinuxLogAnalyzer
         (NodeOom(), "LNX_NODE_OOM", "Node.js out of memory", Severity.Critical, 9302, true),
 
         // Auth / SSH
-        (SshFail(), "LNX_SSH_FAIL", "SSH authentication failure", Severity.Medium, 9401, false),
-        (SshInvalidUser(), "LNX_SSH_INVALID", "SSH invalid user", Severity.Medium, 9402, false),
         (SudoFail(), "LNX_SUDO_FAIL", "sudo authentication failure", Severity.High, 9403, false),
+        (SshInvalidUser(), "LNX_SSH_INVALID", "SSH invalid user", Severity.Medium, 9402, false),
+        (SshFail(), "LNX_SSH_FAIL", "SSH authentication failure", Severity.Medium, 9401, false),
         (RootLogin(), "LNX_ROOT_LOGIN", "Root login activity", Severity.High, 9404, false),
 
         // Disk / system
@@ -54,10 +51,61 @@ internal static partial class LinuxLogAnalyzer
 
     public static AnalysisResult? Analyze(LogLine line, string agentId, string computerName)
     {
+        // Access-log fields are client controlled. Only inspect the request target for
+        // probes, and never feed a user agent or referrer into service remediation.
+        var message = line.Line;
+        var request = AccessRequest().Match(message);
+        var isAccess = request.Success;
+        if (!isAccess && line.Channel is "nginx" or "apache")
+        {
+            // A malformed or truncated access line is still untrusted.
+            if (Path.GetFileName(line.Path).Contains("access", StringComparison.OrdinalIgnoreCase))
+                return null;
+            if (line.Channel == "nginx")
+                request = NginxErrorRequest().Match(message);
+        }
+
+        if (request.Success)
+        {
+            // For nginx errors retain the server message before the request field.
+            message = isAccess ? request.Groups["prefix"].Value : message[..request.Index];
+            var target = request.Groups["target"].Value;
+            // Bound decoding even for malformed or deeply nested encodings.
+            for (var pass = 0; pass < 2 && target.Contains('%'); pass++)
+                target = Uri.UnescapeDataString(target);
+            target = target.Replace('+', ' ').Replace('\\', '/');
+
+            if (PathTraversal().IsMatch(target))
+                return Result("LNX_PATH_TRAV", "Path traversal probe", Severity.High, 9006);
+            if (SensitiveFile().IsMatch(target))
+                return Result("LNX_SENSITIVE_FILE_PROBE", "Sensitive file probe", Severity.High, 9007);
+            if (SqlInjection().IsMatch(target))
+                return Result("LNX_SQLi", "SQL injection pattern in request", Severity.High, 9005);
+            if (WebShellProbe().IsMatch(target))
+                return Result("LNX_WEB_SHELL_PROBE", "Web shell / RCE probe in URL", Severity.Critical, 9004);
+            if (isAccess)
+                return request.Groups["status"].Value[0] == '5'
+                    ? Result("LNX_HTTP_5XX", "HTTP 5xx in access log", Severity.Medium, 9003)
+                    : null;
+        }
+
         foreach (var (rx, ruleId, title, sev, eventId, remediate) in Rules)
         {
-            if (!rx.IsMatch(line.Line)) continue;
+            if (rx.IsMatch(message))
+                return Result(ruleId, title, sev, eventId, remediate);
+        }
 
+        return IsInterestingGeneric(message)
+            ? Result("LNX_LOG_INTEREST", "Interesting log line", Severity.Informational, 9999)
+            : null;
+
+        AnalysisResult Result(string ruleId, string title, Severity sev, int eventId, bool remediate = false)
+        {
+            var sourceIp = request.Success ? RequestClient(message, isAccess) : TryExtractIp(message);
+            // Keep request targets, credentials, referrers and user agents off the wire.
+            var context = request.Success
+                ? $"HTTP client={sourceIp ?? "-"} status={(isAccess ? request.Groups["status"].Value : "-")}"
+                : line.Line;
             var ev = new SecurityEventRecord
             {
                 TimestampUtc = line.TimestampUtc,
@@ -70,8 +118,8 @@ internal static partial class LinuxLogAnalyzer
                 Status = ruleId,
                 SubStatus = title,
                 ProcessPath = line.Path,
-                RawXml = line.Line,
-                SourceIp = TryExtractIp(line.Line)
+                RawXml = sev == Severity.Informational ? Truncate(context, 2000) : context,
+                SourceIp = sourceIp
             };
 
             DetectionAlert? alert = null;
@@ -86,14 +134,15 @@ internal static partial class LinuxLogAnalyzer
                     RuleName = title,
                     Severity = sev,
                     Title = $"[{line.Channel}] {title}",
-                    Description = Truncate(line.Line, 500),
+                    Description = Truncate(context, 500),
+                    LogOnly = request.Success && !remediate,
                     SourceIp = ev.SourceIp,
                     EventCount = 1,
                     EvidenceJson = System.Text.Json.JsonSerializer.Serialize(new
                     {
                         path = line.Path,
                         channel = line.Channel,
-                        line = Truncate(line.Line, 1000)
+                        line = Truncate(context, 1000)
                     })
                 };
             }
@@ -107,32 +156,25 @@ internal static partial class LinuxLogAnalyzer
 
             return new AnalysisResult(ev, alert, action, service);
         }
+    }
 
-        // Low-noise interesting lines: still ship as event without alert
-        if (IsInterestingGeneric(line.Line))
+    private static string? RequestClient(string prefix, bool isAccess)
+    {
+        var address = prefix.AsSpan();
+        if (!isAccess)
         {
-            return new AnalysisResult(
-                new SecurityEventRecord
-                {
-                    TimestampUtc = line.TimestampUtc,
-                    CollectedAtUtc = DateTimeOffset.UtcNow,
-                    ComputerName = computerName,
-                    AgentId = agentId,
-                    EventId = 9999,
-                    Channel = line.Channel,
-                    ProviderName = "CherrySentinel.Linux.Log",
-                    Status = "LNX_LOG_INTEREST",
-                    SubStatus = "Interesting log line",
-                    ProcessPath = line.Path,
-                    RawXml = Truncate(line.Line, 2000),
-                    SourceIp = TryExtractIp(line.Line)
-                },
-                null,
-                null,
-                null);
+            const string marker = "client: ";
+            var start = address.LastIndexOf(marker, StringComparison.Ordinal);
+            if (start < 0) return null;
+            address = address[(start + marker.Length)..];
         }
 
-        return null;
+        var end = address.IndexOfAny(' ', ',');
+        if (end >= 0) address = address[..end];
+        if (!IPAddress.TryParse(address, out var ip) || IPAddress.IsLoopback(ip) ||
+            ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any))
+            return null;
+        return ip.ToString();
     }
 
     private static (string? Action, string? Service) SuggestRemediation(string channel, string ruleId, string line)
@@ -192,17 +234,24 @@ internal static partial class LinuxLogAnalyzer
     [GeneratedRegex(@"(?i)(upstream timed out|no live upstreams|connect\(\) failed|Connection refused)", RegexOptions.Compiled)]
     private static partial Regex NginxUpstream();
 
-    [GeneratedRegex(@"\s""(?:GET|POST|PUT|DELETE|HEAD|OPTIONS)\s[^\""]*""\s5\d{2}\s", RegexOptions.Compiled)]
-    private static partial Regex Http5xx();
+    // Common / combined access logs. The first quoted field is the request.
+    [GeneratedRegex(@"^(?<prefix>[^""]*)""(?:[A-Z]+ (?<target>[^""\s]+)(?: HTTP/[\d.]+)?|-)""\s+(?<status>[0-9]{3})(?:\s|$)")]
+    private static partial Regex AccessRequest();
 
-    [GeneratedRegex(@"(?i)(\.php\?|\.asp|/wp-admin|/shell|/cmd=|/eval\(|base64_decode|passthru|system\()", RegexOptions.Compiled)]
+    [GeneratedRegex(@", request: ""[A-Z]+ (?<target>[^""\s]+)(?: HTTP/[\d.]+)?""")]
+    private static partial Regex NginxErrorRequest();
+
+    [GeneratedRegex(@"(?i)(?:/(?:shell|webshell|wso|c99|r57)\.(?:php\d?|aspx?|jsp)(?:[?;/]|$)|[?&](?:cmd|exec|shell)=(?:whoami|id|uname|cat|ls|cmd|powershell|/bin/(?:ba)?sh)\b|\b(?:base64_decode|passthru|system|eval)\s*\()")]
     private static partial Regex WebShellProbe();
 
-    [GeneratedRegex(@"(?i)(union\s+select|or\s+1=1|'?\s*or\s*'1'='1|sleep\(\d+\)|benchmark\()", RegexOptions.Compiled)]
+    [GeneratedRegex(@"(?i)(?:\bunion\s+(?:all\s+)?select\b|\bor\s+(?:1\s*=\s*1\b|'1'\s*=\s*'1)|\b(?:sleep|benchmark)\s*\(\s*\d+)")]
     private static partial Regex SqlInjection();
 
-    [GeneratedRegex(@"(?i)(\.\./\.\./|/etc/passwd|/proc/self)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"(?i)(?:^|[/=])\.\./|/(?:etc/(?:passwd|shadow)|proc/self)(?:[/?&]|$)")]
     private static partial Regex PathTraversal();
+
+    [GeneratedRegex(@"(?i)/(?:\.env(?:\.(?:local|production|bak))?|\.git/(?:config|HEAD)|\.aws/credentials|\.ssh/id_(?:rsa|ed25519))(?:[?&]|$)")]
+    private static partial Regex SensitiveFile();
 
     [GeneratedRegex(@"(?i)(PHP Fatal error|Parse error|Uncaught Error|Allowed memory size)", RegexOptions.Compiled)]
     private static partial Regex PhpFatal();
@@ -231,7 +280,7 @@ internal static partial class LinuxLogAnalyzer
     [GeneratedRegex(@"(?i)Invalid user\s+\S+", RegexOptions.Compiled)]
     private static partial Regex SshInvalidUser();
 
-    [GeneratedRegex(@"(?i)sudo:.*(authentication failure|3 incorrect password)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"(?i)\bsudo(?:\[\d+\])?:.*(?:authentication failure|\d+ incorrect password)", RegexOptions.NonBacktracking)]
     private static partial Regex SudoFail();
 
     [GeneratedRegex(@"(?i)(session opened for user root|Accepted .+ for root)", RegexOptions.Compiled)]

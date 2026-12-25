@@ -5,7 +5,7 @@ namespace CherrySentinel.Agent.Linux.Collectors;
 
 /// <summary>
 /// Tail multiple log files (nginx, PHP, Docker, Node, syslog, auth, …).
-/// Tracks byte offsets; handles rotation (inode/size shrink).
+/// Tracks byte offsets and resets on file shrink.
 /// </summary>
 internal sealed class LogFileTailer
 {
@@ -64,27 +64,47 @@ internal sealed class LogFileTailer
 
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         fs.Seek(offset, SeekOrigin.Begin);
-        using var reader = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 64 * 1024, leaveOpen: false);
-
+        // StreamReader reads beyond the last returned line. Track consumed bytes so a
+        // busy access log resumes at the next record, even with UTF-8 and CRLF.
         var channel = InferChannel(path);
+        var chunk = new byte[16 * 1024];
+        var lineBytes = new byte[Encoding.UTF8.GetMaxByteCount(8000)];
+        var used = 0;
         var count = 0;
-        string? line;
-        while (count < maxLines && (line = reader.ReadLine()) is not null)
+        while (count < maxLines && offset < length)
         {
-            count++;
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            yield return new LogLine
+            var read = fs.Read(chunk, 0, (int)Math.Min(chunk.Length, length - offset));
+            if (read == 0) break;
+            var start = 0;
+            while (start < read && count < maxLines)
             {
-                Path = path,
-                Channel = channel,
-                Line = line.Length > 8000 ? line[..8000] : line,
-                TimestampUtc = DateTimeOffset.UtcNow
-            };
+                var newline = Array.IndexOf(chunk, (byte)'\n', start, read - start);
+                var end = newline < 0 ? read : newline;
+                var take = Math.Min(end - start, lineBytes.Length - used);
+                Array.Copy(chunk, start, lineBytes, used, take);
+                used += take;
+                var next = newline < 0 ? read : end + 1;
+                offset += next - start;
+                start = next;
+                if (newline < 0 && offset < length) continue;
+
+                var line = Encoding.UTF8.GetString(lineBytes, 0, used).TrimStart('\uFEFF').TrimEnd('\r');
+                used = 0;
+                count++;
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                yield return new LogLine
+                {
+                    Path = path,
+                    Channel = channel,
+                    Line = line.Length > 8000 ? line[..8000] : line,
+                    TimestampUtc = DateTimeOffset.UtcNow
+                };
+            }
         }
 
         lock (_gate)
         {
-            _states[path] = new TailState { Offset = fs.Position, Length = length };
+            _states[path] = new TailState { Offset = offset, Length = length };
         }
     }
 

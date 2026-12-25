@@ -34,6 +34,22 @@ Threshold alerts (default 90% CPU / mem / disk) → Central ingest as `Detection
 
 Configured in `appsettings.json` → `Linux:LogPaths` (globs supported). Defaults cover common distro layouts. Missing paths are skipped.
 
+### Web and authentication detection
+
+The .NET agent reads nginx and Apache common/combined access logs. Existing installations with a custom `Linux:LogPaths` list can add `/var/log/nginx/access.log`, `/var/log/apache2/access.log` or `/var/log/httpd/access_log` as appropriate. It also recognizes the quoted request field in nginx error logs.
+
+| Signal | What the agent checks |
+|--------|-----------------------|
+| `LNX_SENSITIVE_FILE_PROBE` | Requests for sensitive files such as `.env`, `.git/config` and cloud credentials |
+| `LNX_PATH_TRAV` | Parent-directory traversal and sensitive system paths |
+| `LNX_SQLi` | SQL injection patterns in the request target |
+| `LNX_WEB_SHELL_PROBE` | Specific shell filenames and execution indicators |
+| `LNX_HTTP_5XX` | Server error response without a higher priority request signal |
+
+The analyzer decodes the request target up to twice. Normal WordPress administration, PHP queries, referrers and user agents do not by themselves trigger a web-shell alert. Recognized probes never request a service restart. The HTTP excerpt sent in the event and alert contains only the client IP and status when available. Review the original server log to determine whether a request succeeded. Custom formats may need separate parsing.
+
+Invalid SSH usernames and sudo authentication failures take precedence over the generic SSH failure rule. This applies to the .NET agent. The separate CentOS 6 Go client uses its own parser.
+
 ## Remediation actions (from Central)
 
 `POST /api/v1/actions` with `TargetAgentId` = Linux agent id:
