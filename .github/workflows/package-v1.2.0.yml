@@ -1,0 +1,124 @@
+name: Package Cherry Sentinel v1.2.0
+on:
+  push:
+    branches: [release/v1.2.0-packages]
+
+permissions:
+  contents: read
+
+concurrency: cherry-sentinel-v1.2.0
+env:
+  SOURCE: '61f890f4ed556492a3a86e9cb2ac8bac0b9aa401'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Run Windows tests including DPAPI
+        shell: pwsh
+        run: |
+          foreach ($suite in 'Core', 'Detection', 'Integration') {
+            dotnet test "tests/CherrySentinel.$suite.Tests" -c Release
+            if ($LASTEXITCODE) { throw "Failed tests in $suite" }
+          }
+      - name: Build full and standalone installers
+        shell: pwsh
+        run: |
+          & ./installer/build-setup.ps1
+          & ./installer/build-setup-agent.ps1 -SkipPublish
+          & ./installer/build-setup-central.ps1 -SkipPublish
+      - name: Verify versions and rule package
+        shell: pwsh
+        run: |
+          $files = @(
+            'agent-win-x64/CherrySentinel.Agent.exe',
+            'agent-win-x64/CherrySentinel.Agent.Tray.exe',
+            'server-win-x64/CherrySentinel.Server.exe',
+            'dashboard-win-x64/CherrySentinel.Dashboard.exe',
+            'setup/CherrySentinel-Setup-1.2.0.exe',
+            'setup/CherrySentinel-Agent-Setup-1.2.0.exe',
+            'setup/CherrySentinel-Central-Setup-1.2.0.exe'
+          )
+          foreach ($path in $files) {
+            $file = Get-Item "artifacts/$path"
+            $version = $file.VersionInfo.FileVersionRaw
+            Write-Host "$path $version"
+            if ($version -ne [version]'1.2.0.0') { throw "Unexpected version for $path" }
+          }
+          if ((Get-FileHash config/rules.json).Hash -ne (Get-FileHash artifacts/agent-win-x64/config/rules.json).Hash) { throw 'Agent rules mismatch' }
+          if ((Get-Content config/rules.json -Raw | ConvertFrom-Json).rules.Count -ne 41) { throw 'Wrong rule count' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installers
+          path: artifacts/setup/*-1.2.0.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Publish Linux x64 agent and validate archive
+        run: |
+          set -euo pipefail
+          pkg=CherrySentinel-Linux-Agent-1.2.0-linux-x64
+          dotnet publish src/CherrySentinel.Agent.Linux -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o "$pkg"
+          cp installer/linux/{install-agent.sh,uninstall-agent.sh,set-central-url.sh,README.md} "$pkg/"
+          cp src/CherrySentinel.Agent.Linux/{appsettings.json,cherrysentinel-agent.service} "$pkg/"
+          chmod 755 "$pkg"/*.sh "$pkg/CherrySentinel.Agent.Linux"
+          for script in "$pkg"/*.sh; do bash -n "$script"; done
+          file "$pkg/CherrySentinel.Agent.Linux" | grep 'ELF 64-bit'
+          cmp "$pkg/appsettings.json" src/CherrySentinel.Agent.Linux/appsettings.json
+          tar czf "$pkg.tar.gz" "$pkg"
+          tar tzf "$pkg.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-installer
+          path: CherrySentinel-Linux-Agent-1.2.0-linux-x64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
+  publish:
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Publish verified packages and SHA-256 checksums
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          files=(CherrySentinel-Setup-1.2.0.exe CherrySentinel-Agent-Setup-1.2.0.exe CherrySentinel-Central-Setup-1.2.0.exe CherrySentinel-Linux-Agent-1.2.0-linux-x64.tar.gz)
+          for f in "${files[@]}"; do test "$(stat -c%s "$f")" -gt 10000000; done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)" = "$SOURCE"
+          gh release create v1.2.0 "${files[@]}" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$SOURCE" --title "Cherry Sentinel v1.2.0" --notes-file ../RELEASE_NOTES_v1.2.0.md --latest
