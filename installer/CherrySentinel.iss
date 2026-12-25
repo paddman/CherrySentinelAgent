@@ -4,10 +4,10 @@
 
 #define MyAppName "Cherry Sentinel"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.0"
+  #define MyAppVersion "1.2.0"
 #endif
 #define MyAppPublisher "CherryDeskX"
-#define MyAppURL "https://github.com/cherrysentinel"
+#define MyAppURL "https://github.com/paddman/CherrySentinelAgent"
 #define MyAppExeName "CherrySentinel.Dashboard.exe"
 
 #ifndef SourceRoot
@@ -47,6 +47,7 @@ CloseApplications=force
 CloseApplicationsFilter=*.exe,*.dll
 RestartApplications=no
 AppCopyright=Copyright (C) CherryDeskX
+VersionInfoVersion={#MyAppVersion}.0
 VersionInfoCompany=CherryDeskX
 VersionInfoProductName=Cherry Sentinel
 VersionInfoDescription=Cherry Sentinel Full Stack Setup (Central + Agent + Dashboard)

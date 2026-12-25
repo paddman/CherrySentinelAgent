@@ -28,7 +28,7 @@ $env:Path = "C:\Program Files\dotnet;" + $env:Path
 if (-not $Version) {
     $props = Get-Content (Join-Path $Root "Directory.Build.props") -Raw
     if ($props -match '<Version>([^<]+)</Version>') { $Version = $Matches[1].Trim() }
-    else { $Version = "1.0.0" }
+    else { $Version = "1.2.0" }
 }
 
 $publishDir = Join-Path $Root "artifacts\linux-agent"

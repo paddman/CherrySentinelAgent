@@ -26,7 +26,7 @@ $env:Path = "C:\Program Files\dotnet;" + $env:Path
 if (-not $Version) {
     $props = Get-Content (Join-Path $Root "Directory.Build.props") -Raw
     if ($props -match '<Version>([^<]+)</Version>') { $Version = $Matches[1].Trim() }
-    else { $Version = "1.1.0" }
+    else { $Version = "1.2.0" }
 }
 Write-Host "Setup/Product Version: $Version" -ForegroundColor Green
 

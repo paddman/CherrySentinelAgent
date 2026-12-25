@@ -25,7 +25,7 @@ Set-Location $Root
 $env:Path = "C:\Program Files\dotnet;" + $env:Path
 
 # Single product version — Setup names match binary ProductVersion
-$productVersion = "1.0.0"
+$productVersion = "1.2.0"
 $props = Get-Content (Join-Path $Root "Directory.Build.props") -Raw
 if ($props -match '<Version>([^<]+)</Version>') { $productVersion = $Matches[1].Trim() }
 if (-not $AgentVersion) { $AgentVersion = $productVersion }

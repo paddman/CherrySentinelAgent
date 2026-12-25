@@ -30,7 +30,7 @@ if (-not $Version) {
     if ($props -match '<Version>([^<]+)</Version>') {
         $Version = $Matches[1].Trim()
     } else {
-        $Version = "1.0.0"
+        $Version = "1.2.0"
     }
 }
 Write-Host "Setup/Product Version: $Version" -ForegroundColor Green
