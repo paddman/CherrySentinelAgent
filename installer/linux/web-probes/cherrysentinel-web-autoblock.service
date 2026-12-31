@@ -1,0 +1,22 @@
+[Unit]
+Description=Cherry Sentinel automatic web IP blocks via CSF
+After=lfd.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/cherrysentinel-agent/web_autoblock.py
+Environment=LC_ALL=C
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+UMask=0077
+StateDirectory=cherrysentinel-autoblock
+StateDirectoryMode=0700
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+TimeoutStartSec=90
+
+[Install]
+WantedBy=cherrysentinel-web-probes.service
