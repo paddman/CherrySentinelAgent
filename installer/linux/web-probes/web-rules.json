@@ -1,0 +1,15 @@
+[
+  {
+    "id": "CVE-2026-142748",
+    "title": "ASP.NET inline VB path injection probe",
+    "enabled": true,
+    "all": ["httpcontext.", "end sub"],
+    "any": ["shared sub new", "#if ", "function "]
+  },
+  {
+    "id": "LOCAL-EXPOSED-CONFIG",
+    "title": "Environment or Git configuration file probe",
+    "enabled": true,
+    "files": [".env", ".env~", ".git/config"]
+  }
+]

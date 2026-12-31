@@ -1,0 +1,7 @@
+{
+  "rules": [
+    "CVE-2026-142748",
+    "LOCAL-EXPOSED-CONFIG"
+  ],
+  "exclude": []
+}

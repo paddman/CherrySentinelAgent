@@ -50,6 +50,10 @@ The analyzer decodes the request target up to twice. Normal WordPress administra
 
 Invalid SSH usernames and sudo authentication failures take precedence over the generic SSH failure rule. This applies to the .NET agent. The separate CentOS 6 Go client uses its own parser.
 
+## Optional Apache web rules and CSF
+
+The [Linux web probes extension](../installer/linux/web-probes/README.md) adds editable path rules, grouped Central alerts, and optional temporary web bans with verified CSF reports. Install it separately from the agent on supported Apache hosts. Run `python3 -B -m unittest -v test_web_probes` in `installer/linux/web-probes` to test it offline.
+
 ## Remediation actions (from Central)
 
 `POST /api/v1/actions` with `TargetAgentId` = Linux agent id:
